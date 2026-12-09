@@ -2,11 +2,14 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
+const { execFile } = require('node:child_process');
 const { pipeline } = require('stream/promises');
+const { promisify } = require('node:util');
 const { generateVideo, getAudioDuration } = require('./videoGenerator');
 const ffmpegInstaller = require('@ffmpeg-installer/ffmpeg');
 const { getYoutubeStatus, isYoutubeConfigured } = require('./youtubeService');
 
+const execFileAsync = promisify(execFile);
 const QURAN_API = 'https://api.alquran.cloud/v1';
 const OUTPUT_DIR = path.join(__dirname, 'output');
 const MAX_FETCH_ATTEMPTS = 2;
