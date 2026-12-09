@@ -2,22 +2,22 @@ const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
-const { execFile } = require('child_process');
 const { pipeline } = require('stream/promises');
-const { promisify } = require('util');
 const { generateVideo, getAudioDuration } = require('./videoGenerator');
 const ffmpegInstaller = require('@ffmpeg-installer/ffmpeg');
 const { getYoutubeStatus, isYoutubeConfigured } = require('./youtubeService');
 
-const execFileAsync = promisify(execFile);
 const QURAN_API = 'https://api.alquran.cloud/v1';
 const OUTPUT_DIR = path.join(__dirname, 'output');
-const DATA_DIR = path.join(__dirname, 'data');
 const MAX_FETCH_ATTEMPTS = 2;
 const MAX_SHORTS_AYAH_COUNT = 4;
 const MIN_SHORT_DURATION_SECONDS = 30;
 const MAX_SHORT_DURATION_SECONDS = 59;
 const TARGET_SHORT_DURATION_SECONDS = 45;
+const MAX_PASSAGE_AYAH_COUNT = 100;
+const MIN_QURAN_3MIN_DURATION_SECONDS = 150;
+const MAX_QURAN_3MIN_DURATION_SECONDS = 210;
+const TARGET_QURAN_3MIN_DURATION_SECONDS = 180;
 const MAX_DURATION_PASSAGE_ATTEMPTS = 5;
 const SCHEDULE_TIME_ZONE = 'Asia/Riyadh';
 const SCHEDULE_CRONS = {
@@ -29,8 +29,7 @@ const SCHEDULE_CRONS = {
   '0 21 * * *': '22:00'
 };
 const EVERYAYAH_RECITERS = [
-  { id: 'husary', name: 'محمود خليل الحصري', baseUrl: 'https://everyayah.com/data/Husary_128kbps' },
-  { id: 'shaatree', name: 'أبو بكر الشاطري', baseUrl: 'https://everyayah.com/data/Abu_Bakr_Ash-Shaatree_128kbps' }
+  { id: 'husary', name: 'محمود خليل الحصري', baseUrl: 'https://everyayah.com/data/Husary_128kbps' }
 ];
 const FREE_RECITERS = [
   { name: 'Yasser Al-Dossari', folder: 'https://server11.mp3quran.net/yasser/', id: 'yasser' }
@@ -78,45 +77,11 @@ function getDailyReciter(date = new Date()) {
   return reciters[hash % reciters.length];
 }
 
-function getMoroccoHour(date = new Date()) {
-  const value = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Africa/Casablanca', hour: '2-digit', hourCycle: 'h23'
-  }).formatToParts(date).find(part => part.type === 'hour')?.value;
-  const hour = Number(value);
-  if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error('Could not determine Morocco local time.');
-  return hour;
-}
-
-function getScheduledContentType(scheduleCron, date = new Date()) {
-  const scheduledTime = scheduleCron ? SCHEDULE_CRONS[scheduleCron] : undefined;
-  if (scheduleCron && !scheduledTime) throw new Error(`Unsupported GitHub Actions schedule: ${scheduleCron}`);
-  if (scheduledTime === '06:00') return 'sabah';
-  if (scheduledTime === '18:00') return 'masae';
-  if (!scheduleCron) {
-    const hour = getMoroccoHour(date);
-    if (hour >= 5 && hour <= 8) return 'sabah';
-    if (hour >= 17 && hour <= 20) return 'masae';
+function getScheduledContentType(scheduleCron) {
+  if (scheduleCron && !SCHEDULE_CRONS[scheduleCron]) {
+    throw new Error(`Unsupported GitHub Actions schedule: ${scheduleCron}`);
   }
-  return Math.random() > 0.5 ? 'hadith' : 'quran';
-}
-
-function getRandomTextEntry(type) {
-  if (type === 'hadith') {
-    const items = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'hadith.json'), 'utf8'));
-    if (!Array.isArray(items) || !items.length || items.some(item => !item || typeof item.text !== 'string' || !item.text.trim() || typeof item.source !== 'string' || !item.source.trim())) {
-      throw new Error('data/hadith.json must contain entries with text and source.');
-    }
-    return items[Math.floor(Math.random() * items.length)];
-  }
-  if (type === 'sabah' || type === 'masae') {
-    const adkar = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'adkar.json'), 'utf8'));
-    const items = adkar[type];
-    if (!Array.isArray(items) || !items.length || items.some(item => typeof item !== 'string' || !item.trim())) {
-      throw new Error(`data/adkar.json must contain non-empty strings for ${type}.`);
-    }
-    return { text: items[Math.floor(Math.random() * items.length)], source: type === 'sabah' ? 'أذكار الصباح' : 'أذكار المساء' };
-  }
-  throw new Error(`Unsupported text content type: ${type}`);
+  return 'quran';
 }
 
 function isMissingFfprobe(error) {
@@ -188,7 +153,11 @@ async function getRandomAyahsForDuration(targetSeconds = TARGET_SHORT_DURATION_S
 }
 async function getRandomAyahsSmart() { return getRandomAyahs(Math.floor(Math.random() * MAX_SHORTS_AYAH_COUNT) + 1); }
 
-async function getRandomAyahPassageWithAudio(targetSeconds) {
+async function getRandomAyahPassageWithAudio(targetSeconds, {
+  minDurationSeconds = MIN_SHORT_DURATION_SECONDS,
+  maxDurationSeconds = MAX_SHORT_DURATION_SECONDS,
+  maxAyahCount = MAX_SHORTS_AYAH_COUNT
+} = {}) {
   const dateHash = createHash('sha256').update(getRiyadhDateAndTime().date).digest().readUInt32BE(0);
   let best;
   let lastError;
@@ -200,18 +169,18 @@ async function getRandomAyahPassageWithAudio(targetSeconds) {
       fetchQuranUrl(`${QURAN_API}/surah/${surahNumber}/en.sahih`)
     ]);
     if (!Array.isArray(arabic.ayahs) || !Array.isArray(english.ayahs) || arabic.ayahs.length !== english.ayahs.length) throw new Error(`Quran API returned invalid surah data for ${surahNumber}`);
-    const estimatedCount = Math.min(MAX_SHORTS_AYAH_COUNT, arabic.ayahs.length, Math.ceil(targetSeconds / 12));
+    const estimatedCount = Math.min(maxAyahCount, arabic.ayahs.length, Math.ceil(targetSeconds / 12));
     const start = Math.floor(Math.random() * (arabic.ayahs.length - estimatedCount + 1));
     const passage = [];
     let totalDuration = 0;
     try {
-      for (let index = start; index < arabic.ayahs.length && passage.length < MAX_SHORTS_AYAH_COUNT; index += 1) {
+      for (let index = start; index < arabic.ayahs.length && passage.length < maxAyahCount; index += 1) {
         const ayah = arabic.ayahs[index];
         const surah = String(surahNumber).padStart(3, '0');
         const ayahNumber = String(ayah.numberInSurah).padStart(3, '0');
         const destination = path.join(OUTPUT_DIR, `audio_${reciter.id}_${surah}${ayahNumber}.mp3`);
         const audio = await downloadAudio(`${reciter.baseUrl}/${surah}${ayahNumber}.mp3`, destination);
-        if (totalDuration + audio.duration > MAX_SHORT_DURATION_SECONDS) break;
+        if (totalDuration + audio.duration > maxDurationSeconds) break;
         if (passage.length && Math.abs(targetSeconds - totalDuration) <= Math.abs(targetSeconds - totalDuration - audio.duration)) break;
         passage.push({
           number: ayah.number, numberInSurah: ayah.numberInSurah, surah: arabic,
@@ -227,55 +196,24 @@ async function getRandomAyahPassageWithAudio(targetSeconds) {
       console.warn(`تعذر تحميل مقطع من تلاوة ${reciter.name}، سنجرب مقطعاً آخر.`);
       continue;
     }
-    if (totalDuration < MIN_SHORT_DURATION_SECONDS || !passage.length) continue;
+    if (totalDuration < minDurationSeconds || !passage.length) continue;
     const candidate = { ayahs: passage, totalDuration, reciter };
     if (!best || Math.abs(targetSeconds - totalDuration) < Math.abs(targetSeconds - best.totalDuration)) best = candidate;
     if (Math.abs(targetSeconds - totalDuration) <= 8) return candidate;
   }
   if (best) return best;
-  throw new Error(`Could not find a Quran passage with audio between ${MIN_SHORT_DURATION_SECONDS} and ${MAX_SHORT_DURATION_SECONDS} seconds.`, { cause: lastError });
+  throw new Error(`Could not find a Quran passage with audio between ${minDurationSeconds} and ${maxDurationSeconds} seconds.`, { cause: lastError });
 }
 
-async function generateArabicNarration(text) {
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  const audioPath = path.join(OUTPUT_DIR, `narration_${process.pid}_${randomUUID()}.wav`);
-  try {
-    await execFileAsync('espeak-ng', ['-v', 'ar', '-s', '135', '-w', audioPath, text]);
-    getAudioDuration(audioPath);
-    return audioPath;
-  } catch (cause) {
-    await fs.promises.rm(audioPath, { force: true });
-    throw new Error('Could not generate Arabic narration with eSpeak NG.', { cause });
-  }
-}
-
-function getTextMetadata(type, entry) {
-  const isHadith = type === 'hadith';
-  return {
-    title: isHadith ? 'حديث نبوي شريف | نور القرآن' : `${entry.source} | نور القرآن`,
-    description: [entry.text, isHadith ? `المصدر: ${entry.source}` : '', '#نور_القرآن #أذكار #حديث'].filter(Boolean).join('\n\n'),
-    tags: isHadith ? ['حديث نبوي', 'السنة النبوية', 'نور القرآن'] : ['أذكار الصباح والمساء', 'ذكر الله', 'نور القرآن']
-  };
-}
-
-async function generateTextVideoAndUpload(type, privacy) {
-  const entry = getRandomTextEntry(type);
-  const options = { surahName: type === 'hadith' ? 'حديث نبوي' : 'الأذكار', cover: { title: entry.text, subtitle: entry.source }, muteAudio: true };
-  let filePath;
-  try {
-    filePath = await generateVideo(options);
-  } catch (error) {
-    console.warn('تعذر إنشاء الفيديو الصامت؛ سنستخدم تعليقاً صوتياً بديلاً.', error);
-    const audioPath = await generateArabicNarration(entry.text);
-    try { filePath = await generateVideo({ ...options, audioPath, muteAudio: false }); }
-    finally { await fs.promises.rm(audioPath, { force: true }); }
-  }
-  return getYoutubeStatus({ filePath, ...getTextMetadata(type, entry), privacy, requireAudio: false });
-}
-
-async function generateShortQuranVideoAndUpload(privacy) {
-  const targetSeconds = Math.floor(Math.random() * (MAX_SHORT_DURATION_SECONDS - MIN_SHORT_DURATION_SECONDS + 1)) + MIN_SHORT_DURATION_SECONDS;
-  const { ayahs, totalDuration, reciter } = await getRandomAyahPassageWithAudio(targetSeconds);
+async function generateQuranPassageVideoAndUpload(privacy, {
+  targetDurationSeconds = Math.floor(Math.random() * (MAX_SHORT_DURATION_SECONDS - MIN_SHORT_DURATION_SECONDS + 1)) + MIN_SHORT_DURATION_SECONDS,
+  minDurationSeconds = MIN_SHORT_DURATION_SECONDS,
+  maxDurationSeconds = MAX_SHORT_DURATION_SECONDS,
+  maxAyahCount = MAX_SHORTS_AYAH_COUNT
+} = {}) {
+  const { ayahs, totalDuration, reciter } = await getRandomAyahPassageWithAudio(targetDurationSeconds, {
+    minDurationSeconds, maxDurationSeconds, maxAyahCount
+  });
   const first = ayahs[0];
   const last = ayahs[ayahs.length - 1];
   const combinedAudioPath = path.join(OUTPUT_DIR, `combined_${randomUUID()}.mp3`);
@@ -305,9 +243,16 @@ async function generateShortQuranVideoAndUpload(privacy) {
 
 async function autoGenerateAndUpload({ privacy = 'private', ayahCount, targetDurationSeconds, type = 'quran-full' } = {}) {
   if (ayahCount !== undefined || targetDurationSeconds !== undefined) throw new Error('Ayah-count and target-duration options are not supported.');
-  if (!['quran', 'quran-short', 'quran-full', 'hadith', 'sabah', 'masae'].includes(type)) throw new Error(`Unsupported video type: ${type}`);
-  if (type === 'quran-short') return generateShortQuranVideoAndUpload(privacy);
-  if (type === 'hadith' || type === 'sabah' || type === 'masae') return generateTextVideoAndUpload(type, privacy);
+  if (!['quran', 'quran-3min', 'quran-short', 'quran-full'].includes(type)) throw new Error(`Unsupported video type: ${type}`);
+  if (type === 'quran-3min') {
+    return generateQuranPassageVideoAndUpload(privacy, {
+      targetDurationSeconds: TARGET_QURAN_3MIN_DURATION_SECONDS,
+      minDurationSeconds: MIN_QURAN_3MIN_DURATION_SECONDS,
+      maxDurationSeconds: MAX_QURAN_3MIN_DURATION_SECONDS,
+      maxAyahCount: MAX_PASSAGE_AYAH_COUNT
+    });
+  }
+  if (type === 'quran-short') return generateQuranPassageVideoAndUpload(privacy);
 
   const surahNumber = Math.floor(Math.random() * 114) + 1;
   const surah = await fetchQuranUrl(`${QURAN_API}/surah/${surahNumber}/quran-uthmani`);
@@ -326,6 +271,6 @@ async function autoGenerateAndUpload({ privacy = 'private', ayahCount, targetDur
 module.exports = {
   autoGenerateAndUpload, downloadSurahAudio, getAyah, getRandomAyahs,
   getRandomAyahsForDuration, getRandomAyahsSmart, getAvailableReciters,
-  getDailyReciter, getScheduledContentType, getRandomTextEntry, isYoutubeConfigured,
+  getDailyReciter, getScheduledContentType, isYoutubeConfigured,
   FREE_RECITERS, BLACKLIST, scheduleCrons: Object.keys(SCHEDULE_CRONS)
 };

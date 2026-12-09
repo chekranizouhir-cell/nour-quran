@@ -81,7 +81,6 @@ async function uploadToYoutube(options = {}) {
     throw new Error(`Video file is empty or is not a regular file: ${filePath}`);
   }
 
-  // Silent hadith/adhkar videos are allowed only when the caller explicitly opts in.
   validateVideo(filePath, { requireAudio: options.requireAudio !== false });
 
   const privacyStatus = options.privacyStatus || options.privacy || 'private';

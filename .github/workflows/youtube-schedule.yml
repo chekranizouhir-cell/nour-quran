@@ -30,9 +30,6 @@ jobs:
       - name: Install FFmpeg and ffprobe
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-      - name: Install Arabic text-to-speech
-        run: sudo apt-get install -y espeak-ng
-
       - name: Install Chrome for Puppeteer and set BROWSER_EXECUTABLE_PATH
         run: |
           npx puppeteer@latest browsers install chrome
