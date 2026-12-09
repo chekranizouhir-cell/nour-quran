@@ -13,30 +13,28 @@ const execFileAsync = promisify(execFile);
 const QURAN_API = 'https://api.alquran.cloud/v1';
 const OUTPUT_DIR = path.join(__dirname, 'output');
 const MAX_FETCH_ATTEMPTS = 2;
-const MAX_SHORTS_AYAH_COUNT = 4;
-const MIN_SHORT_DURATION_SECONDS = 30;
+const MAX_SHORTS_AYAH_COUNT = 30;
+const DURATION_SECONDS = Math.floor(50 + Math.random() * 10);
+const MIN_SHORT_DURATION_SECONDS = 50;
 const MAX_SHORT_DURATION_SECONDS = 59;
-const TARGET_SHORT_DURATION_SECONDS = 45;
-const MAX_PASSAGE_AYAH_COUNT = 100;
-const MIN_QURAN_3MIN_DURATION_SECONDS = 150;
-const MAX_QURAN_3MIN_DURATION_SECONDS = 210;
-const TARGET_QURAN_3MIN_DURATION_SECONDS = 180;
 const MAX_DURATION_PASSAGE_ATTEMPTS = 5;
 const SCHEDULE_TIME_ZONE = 'Asia/Riyadh';
-const SCHEDULE_CRONS = {
-  '0 23 * * *': '00:00',
-  '0 5 * * *': '06:00',
-  '0 9 * * *': '10:00',
-  '0 13 * * *': '14:00',
-  '0 17 * * *': '18:00',
-  '0 21 * * *': '22:00'
+const RECITER = 'yasser-al-dosari';
+const RECITERS = [RECITER];
+const SCHEDULE_TYPES = {
+  '0 23 * * *': 'quran-short',
+  '0 5 * * *': 'quran-full',
+  '0 9 * * *': 'quran-short',
+  '0 13 * * *': 'quran-short',
+  '0 17 * * *': 'quran-full',
+  '0 21 * * *': 'quran-short'
 };
-const EVERYAYAH_RECITERS = [
-  { id: 'husary', name: 'محمود خليل الحصري', baseUrl: 'https://everyayah.com/data/Husary_128kbps' }
-];
-const FREE_RECITERS = [
-  { name: 'Yasser Al-Dossari', folder: 'https://server11.mp3quran.net/yasser/', id: 'yasser' }
-];
+const EVERYAYAH_RECITERS = RECITERS.map(id => ({
+  id, name: 'ياسر الدوسري', baseUrl: 'https://everyayah.com/data/Yasser_Ad-Dussary_128kbps'
+}));
+const FREE_RECITERS = RECITERS.map(id => ({
+  name: 'Yasser Al-Dossari', folder: 'https://server11.mp3quran.net/yasser/', id
+}));
 const BLACKLIST = [];
 
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -81,10 +79,10 @@ function getDailyReciter(date = new Date()) {
 }
 
 function getScheduledContentType(scheduleCron) {
-  if (scheduleCron && !SCHEDULE_CRONS[scheduleCron]) {
+  if (scheduleCron && !SCHEDULE_TYPES[scheduleCron]) {
     throw new Error(`Unsupported GitHub Actions schedule: ${scheduleCron}`);
   }
-  return 'quran';
+  return SCHEDULE_TYPES[scheduleCron] || 'quran-short';
 }
 
 function isMissingFfprobe(error) {
@@ -150,7 +148,7 @@ async function getRandomAyahs(count = 1) {
   }));
 }
 
-async function getRandomAyahsForDuration(targetSeconds = TARGET_SHORT_DURATION_SECONDS) {
+async function getRandomAyahsForDuration(targetSeconds = DURATION_SECONDS) {
   if (!Number.isFinite(targetSeconds) || targetSeconds <= 0) throw new Error(`Unsupported target duration: ${targetSeconds}`);
   return getRandomAyahs(Math.min(MAX_SHORTS_AYAH_COUNT, Math.max(1, Math.ceil(targetSeconds / 12))));
 }
@@ -209,7 +207,7 @@ async function getRandomAyahPassageWithAudio(targetSeconds, {
 }
 
 async function generateQuranPassageVideoAndUpload(privacy, {
-  targetDurationSeconds = Math.floor(Math.random() * (MAX_SHORT_DURATION_SECONDS - MIN_SHORT_DURATION_SECONDS + 1)) + MIN_SHORT_DURATION_SECONDS,
+  targetDurationSeconds = DURATION_SECONDS,
   minDurationSeconds = MIN_SHORT_DURATION_SECONDS,
   maxDurationSeconds = MAX_SHORT_DURATION_SECONDS,
   maxAyahCount = MAX_SHORTS_AYAH_COUNT
@@ -244,18 +242,10 @@ async function generateQuranPassageVideoAndUpload(privacy, {
   }
 }
 
-async function autoGenerateAndUpload({ privacy = 'private', ayahCount, targetDurationSeconds, type = 'quran-full' } = {}) {
+async function autoGenerateAndUpload({ privacy = 'private', ayahCount, targetDurationSeconds, type = 'quran-short' } = {}) {
   if (ayahCount !== undefined || targetDurationSeconds !== undefined) throw new Error('Ayah-count and target-duration options are not supported.');
-  if (!['quran', 'quran-3min', 'quran-short', 'quran-full'].includes(type)) throw new Error(`Unsupported video type: ${type}`);
-  if (type === 'quran-3min') {
-    return generateQuranPassageVideoAndUpload(privacy, {
-      targetDurationSeconds: TARGET_QURAN_3MIN_DURATION_SECONDS,
-      minDurationSeconds: MIN_QURAN_3MIN_DURATION_SECONDS,
-      maxDurationSeconds: MAX_QURAN_3MIN_DURATION_SECONDS,
-      maxAyahCount: MAX_PASSAGE_AYAH_COUNT
-    });
-  }
-  if (type === 'quran-short') return generateQuranPassageVideoAndUpload(privacy);
+  if (!['quran', 'quran-short', 'quran-full'].includes(type)) throw new Error(`Unsupported video type: ${type}`);
+  if (type === 'quran' || type === 'quran-short') return generateQuranPassageVideoAndUpload(privacy);
 
   const surahNumber = Math.floor(Math.random() * 114) + 1;
   const surah = await fetchQuranUrl(`${QURAN_API}/surah/${surahNumber}/quran-uthmani`);
@@ -275,5 +265,5 @@ module.exports = {
   autoGenerateAndUpload, downloadSurahAudio, getAyah, getRandomAyahs,
   getRandomAyahsForDuration, getRandomAyahsSmart, getAvailableReciters,
   getDailyReciter, getScheduledContentType, isYoutubeConfigured,
-  FREE_RECITERS, BLACKLIST, scheduleCrons: Object.keys(SCHEDULE_CRONS)
+  FREE_RECITERS, BLACKLIST, scheduleCrons: Object.keys(SCHEDULE_TYPES)
 };
